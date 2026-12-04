@@ -35,16 +35,31 @@ ms = lambda x: int(parse(x).timestamp() * 1000)
 LAPK = ['driver_number', 'lap_number', 'lap_duration', 'duration_sector_1', 'duration_sector_2', 'duration_sector_3',
         'is_pit_out_lap', 'date_start', 'i1_speed', 'i2_speed', 'st_speed']
 
+def fetch_rc(k):
+    return [{a: m.get(a) for a in ('date', 'category', 'flag', 'message', 'driver_number', 'lap_number')}
+            for m in get(f'race_control?session_key={k}')]
+
+def fetch_radio(k):
+    return [{a: r.get(a) for a in ('date', 'driver_number', 'recording_url')} for r in get(f'team_radio?session_key={k}')]
+
+def upgrade(path, s):
+    """Aggiunge team radio e messaggi completi della direzione gara a sessioni già scaricate."""
+    with open(path, encoding='utf-8') as f: d = json.load(f)
+    if 'radio' in d: return
+    k = s['session_key']
+    d['race_control'] = fetch_rc(k); d['radio'] = fetch_radio(k)
+    dump(d, path)
+
 def build(s):
     k = s['session_key']
     laps = [{a: l.get(a) for a in LAPK} for l in get(f'laps?session_key={k}')]
-    rc = [m for m in get(f'race_control?session_key={k}') if 'DELETED' in (m.get('message') or '').upper()]
+    rc = fetch_rc(k)
     d = {'session': s, 'drivers': get(f'drivers?session_key={k}'), 'laps': laps,
          'stints': get(f'stints?session_key={k}'), 'race_control': rc,
-         'result': get(f'session_result?session_key={k}'),
+         'result': get(f'session_result?session_key={k}'), 'radio': fetch_radio(k),
          'weather': [{a: w.get(a) for a in ('date', 'air_temperature', 'track_temperature', 'humidity', 'rainfall')}
                      for w in get(f'weather?session_key={k}')], 'tele': {}}
-    deleted = {(m['driver_number'], m['lap_number']) for m in rc if m.get('driver_number') and m.get('lap_number')}
+    deleted = {(m['driver_number'], m['lap_number']) for m in rc if 'DELETED' in (m.get('message') or '').upper() and m.get('driver_number') and m.get('lap_number')}
     for n in sorted({l['driver_number'] for l in laps}):
         if time.time() > DEADLINE: raise OutOfTime()
         ok = [l for l in laps if l['driver_number'] == n and l['lap_duration'] and l['date_start']
@@ -75,7 +90,10 @@ def main():
         for s in sorted(sess, key=lambda s: s['date_start'], reverse=True):
             end = parse(s['date_end'])
             path = f"{OUT}/session_{s['session_key']}.json"
-            if now < end + timedelta(minutes=45) or os.path.exists(path): continue
+            if now < end + timedelta(minutes=45): continue
+            if os.path.exists(path):
+                if time.time() < DEADLINE: upgrade(path, s)
+                continue
             if time.time() > DEADLINE:
                 print('Tempo esaurito: si riprende al prossimo avvio.'); return
             print('scarico', y, s.get('circuit_short_name'), s['session_name'], flush=True)

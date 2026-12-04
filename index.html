@@ -50,7 +50,7 @@ td.n{font-size:13px}.pu{color:var(--pu);font-weight:500}.gr{color:var(--gr)}.rd{
 <div class="box"><div class="row"><button id="play" class="go">▶ Avvia replay</button><input id="sl" type="range" min="0" max="1000" value="0" style="flex:1;min-width:140px"><select id="rs"><option value="1">1×</option><option value="0.5">0.5×</option><option value="2">2×</option></select><select id="cm"><option value="speed">Colore: velocità</option><option value="throttle">Colore: acceleratore</option><option value="brake">Colore: freno</option></select></div><canvas id="map" height="520" style="width:100%;height:520px"></canvas><div id="rd" class="n" style="font-size:12px;margin-top:6px"></div></div><div class="box"><div class="cv"><canvas id="c-spd"></canvas></div></div><div class="box"><div class="cv" style="height:200px"><canvas id="c-dlt"></canvas></div></div>
 <div class="box"><div class="cv" style="height:220px"><canvas id="c-thr"></canvas></div></div><div class="box"><div class="cv" style="height:220px"><canvas id="c-brk"></canvas></div></div>
 <div class="box"><div class="cv" style="height:220px"><canvas id="c-gear"></canvas></div></div>
-<p class="note">Il delta è confrontato con il primo pilota; le distanze sono ricavate integrando la velocità, quindi approssimate.</p></section>
+<div class="box" id="radio-box" style="display:none"><div class="row"><b>Team radio</b><label><input type="checkbox" id="rrel"> solo rilevanti ★</label></div><div id="radio"></div><p class="note">Gli audio non sono trascritti: la rilevanza è stimata dal contesto (direzione gara, pit stop, giro analizzato, scambi ravvicinati), non dal contenuto. ★★ = molto probabile, ★ = probabile. Il tempo è dall'inizio sessione; G = giro; la lettera è la mescola con i giri di vita.</p></div><p class="note">Il delta è confrontato con il primo pilota; le distanze sono ricavate integrando la velocità, quindi approssimate.</p></section>
 <section class="tab" id="t-conf"><div class="row"><label>Piloti</label><select id="cA"></select><select id="cB"></select><select id="cC"></select><button class="go" id="gocmp">Confronta weekend</button></div><div class="box"><table id="tb-cmp"></table></div><div class="box"><div class="cv" style="height:380px"><canvas id="c-cmp"></canvas></div></div><p class="note">Confronto su tutte le sessioni concluse del weekend caricato. Viola = migliore tra i piloti scelti; le colonne Δ sono il distacco dal primo pilota. Passo e degrado sono calcolati sugli stint puliti (almeno 5 giri), mescola per mescola.</p></section>
 <section class="tab" id="t-met"><div class="box"><div class="cv"><canvas id="c-met"></canvas></div></div></section>
 <section class="tab" id="t-prev">
@@ -77,8 +77,8 @@ async function local(p){
   const load=async u=>{if(u in LOC)return LOC[u];try{const r=await fetch(u);LOC[u]=r.ok?await r.json():null}catch(e){LOC[u]=null}return LOC[u]};
   if(ep=='sessions'&&yr)return await load(`data/sessions_${yr}.json`);
   if(!sk)return null;const d=await load(`data/session_${sk}.json`);if(!d)return null;
-  const m={drivers:'drivers',laps:'laps',stints:'stints',race_control:'race_control',session_result:'result',weather:'weather'}[ep];
-  if(m)return d[m]||[];if(ep=='position')return[];
+  const m={drivers:'drivers',laps:'laps',stints:'stints',race_control:'race_control',session_result:'result',weather:'weather',team_radio:'radio'}[ep];
+  if(m){if(ep=='team_radio'&&!d.radio)return null;return d[m]||[]}if(ep=='position')return[];
   if(ep=='car_data'||ep=='location'){const dn=g(/driver_number=(\d+)/),a=Date.parse(g(/date>=([^&]+)/)+'Z'),b=Date.parse(g(/date<=([^&]+)/)+'Z'),t=d.tele?.[dn];if(!t)return[];
     const car=ep=='car_data';return(car?t.car:t.loc).filter(r=>r[0]>=a&&r[0]<=b).map(r=>car?{date:new Date(r[0]).toISOString(),speed:r[1],throttle:r[2],brake:r[3],n_gear:r[4]}:{date:new Date(r[0]).toISOString(),x:r[1],y:r[2]})}
   return null}
@@ -223,7 +223,7 @@ async function showTele(){
   mk('c-spd','speed','km/h');mk('c-thr','throttle','acceleratore %');mk('c-brk','brake','freno');mk('c-gear','n_gear','marcia');
   const at=(P,d)=>{let i=P.findIndex(p=>p.d>=d);if(i<1)return P[0].t;const a=P[i-1],b=P[i];return a.t+(b.t-a.t)*(d-a.d)/((b.d-a.d)||1)};
   const r=T[0].P,dl=T.slice(1).map(t=>({label:`Δ ${nm(X,t.n)} vs ${nm(X,T[0].n)}`,borderColor:col(X,t.n),borderWidth:1.5,data:r.filter((_,i)=>i%2==0).map(p=>({x:p.d,y:at(t.P,p.d)-p.t}))}));
-  mkChart('c-dlt',{type:'line',data:{datasets:dl},options:baseOpt('s (positivo = più lento)','metri')});setupMap(T);status('Fatto.')}
+  mkChart('c-dlt',{type:'line',data:{datasets:dl},options:baseOpt('s (positivo = più lento)','metri')});setupMap(T);status('Fatto.');showRadio(ns,T).catch(e=>{$('#radio').textContent=e.message})}
   catch(e){status(e.message)}
 }
 /* ---------- cursore rosso, curve ---------- */
@@ -265,6 +265,38 @@ async function compare(){
   mkChart('c-cmp',{type:'line',data:{datasets:ns.map((n,i)=>{const b=X[n]?.best,p=(X.L[n]||[]).filter(l=>l.lap_duration&&!l.bad&&l.lap_duration<b*1.15);
     return{label:nm(X,n),borderColor:CP[i],borderWidth:1.8,pointRadius:3.5,pointBorderWidth:1.5,pointBorderColor:CP[i],pointBackgroundColor:p.map(l=>TYRE[tyreAt(X,n,l.lap_number)?.c]||'#777'),data:p.map(l=>({x:l.lap_number,y:l.lap_duration}))}})},options:o});
   status('Confronto pronto.')}catch(e){status(e.message)}}
+/* ---------- team radio ---------- */
+let RAD=[];
+const RC_BIG=/COLLISION|INCIDENT|PENALT|INVESTIGAT|STOPPED|RETIRED|FIRE|DEBRIS|SPUN|OFF TRACK/i;
+function radioFlags(t,n,rc,pits,win,times){
+  const why=[];let sc=0,best=null;
+  for(const m of rc){const dt=(t-Date.parse(m.date))/1000;if(dt<-15||dt>120)continue;const msg=m.message||'',mine=m.driver_number==n;let c=null;
+    if(/RED FLAG|SAFETY CAR|VIRTUAL SAFETY/i.test(msg)||m.flag=='RED')c={p:2,w:'Bandiera rossa / Safety Car'};
+    if(mine&&(RC_BIG.test(msg)||/DELETED/i.test(msg)))c={p:3,w:'Evento sul pilota: '+(/DELETED/i.test(msg)?'giro cancellato':/PENALT/i.test(msg)?'penalità':/INVESTIGAT/i.test(msg)?'indagine':'incidente')};
+    else if(!c&&RC_BIG.test(msg)&&!/CLEAR|ENDING/i.test(msg))c={p:1,w:'Incidente in pista'};
+    if(c&&(!best||c.p>best.p))best=c}
+  if(best){sc+=best.p;why.push(best.w)}
+  if(pits.some(p=>t>=p-100000&&t<=p+20000)){sc+=2;why.push('Intorno al pit stop')}
+  if(win.some(w=>t>=w[0]&&t<=w[1])){sc+=2;why.push('Durante il giro analizzato')}
+  if(times.filter(x=>Math.abs(x-t)<=45000).length>1){sc+=1;why.push('Scambio ravvicinato')}
+  return{sc,why}}
+async function showRadio(ns,T){
+  const box=$('#radio-box'),el=$('#radio'),k=X.s.session_key,Lc=LOC[`data/session_${k}.json`];box.style.display='block';
+  if(Lc&&!Lc.radio){RAD=[];el.textContent='Team radio non ancora presenti nei dati salvati: rilancia l\'azione "Aggiorna dati F1" su GitHub (li aggiunge alle sessioni già scaricate).';return}
+  el.textContent='Carico i team radio…';
+  let R,rc;try{R=await get('team_radio?session_key='+k);rc=await get('race_control?session_key='+k)}catch(e){RAD=[];el.textContent='Team radio non disponibili: '+e.message;return}
+  const t0=Date.parse(X.s.date_start),win={};
+  T.forEach(t=>{const l=(X.L[t.n]||[]).find(l=>l.lap_number==t.lap);if(l?.date_start)(win[t.n]??=[]).push([Date.parse(l.date_start),Date.parse(l.date_start)+t.dur*1000])});
+  RAD=[];
+  ns.forEach(n=>{const mine=R.filter(r=>r.driver_number==n).sort((a,b)=>a.date<b.date?-1:1),times=mine.map(r=>Date.parse(r.date)),
+    pits=X.stints.filter(s=>s.driver_number==n&&s.stint_number>1).map(s=>(X.L[n]||[]).find(l=>l.lap_number==s.lap_start)?.date_start).filter(Boolean).map(x=>Date.parse(x));
+    mine.forEach(r=>{const t=Date.parse(r.date),lap=(X.L[n]||[]).filter(l=>l.date_start&&Date.parse(l.date_start)<=t).pop();
+      RAD.push({n,t,rel:(t-t0)/1000,url:r.recording_url,lap:lap?.lap_number,ty:lap&&tyreAt(X,n,lap.lap_number),...radioFlags(t,n,rc,pits,win[n]||[],times)})})});
+  RAD.sort((a,b)=>a.t-b.t);drawRadio()}
+function drawRadio(){
+  const only=$('#rrel').checked,L=RAD.filter(r=>!only||r.sc>=2),mm=s=>(s<0?'-':'')+Math.floor(Math.abs(s)/60)+':'+String(Math.floor(Math.abs(s)%60)).padStart(2,'0');
+  $('#radio').innerHTML=L.length?L.map(r=>`<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)"><span style="min-width:170px">${dot(X,r.n)}<b>${nm(X,r.n)}</b> <span class="n note">${mm(r.rel)}${r.lap?' · G'+r.lap:''}${r.ty?' · '+r.ty.c[0]+r.ty.age:''}</span></span><audio controls preload="none" src="${r.url}" style="height:32px;max-width:100%"></audio><span class="${r.sc>=3?'rd':r.sc>=2?'gr':'note'}">${r.sc>=3?'★★ ':r.sc>=2?'★ ':''}${r.why.join(' · ')}</span><a href="${r.url}" target="_blank" rel="noopener" class="note">apri</a></div>`).join(''):'Nessun team radio per i piloti selezionati'+(only?' con rilevanza alta':'')+'.'}
+$('#rrel').onchange=()=>drawRadio();
 /* ---------- replay sul tracciato ---------- */
 let M=null;
 const idx=(a,t)=>{let lo=0,hi=a.length-1;while(lo<hi){const m=(lo+hi+1)>>1;a[m].t<=t?lo=m:hi=m-1}return lo};

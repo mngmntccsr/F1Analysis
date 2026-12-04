@@ -71,22 +71,34 @@ const med=a=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y),m=s.lengt
 const min=a=>a.length?Math.min(...a):null;
 const TYRE={SOFT:'#ff5d5d',MEDIUM:'#ffd84d',HARD:'#f2f2f2',INTERMEDIATE:'#4cd37b',WET:'#4aa3ff'};
 const REQ=[];
+const LOC={};
+async function local(p){
+  const ep=p.split('?')[0],g=re=>(p.match(re)||[])[1],sk=g(/session_key=(\d+)/),yr=g(/year=(\d+)/);
+  const load=async u=>{if(u in LOC)return LOC[u];try{const r=await fetch(u);LOC[u]=r.ok?await r.json():null}catch(e){LOC[u]=null}return LOC[u]};
+  if(ep=='sessions'&&yr)return await load(`data/sessions_${yr}.json`);
+  if(!sk)return null;const d=await load(`data/session_${sk}.json`);if(!d)return null;
+  const m={drivers:'drivers',laps:'laps',stints:'stints',race_control:'race_control',session_result:'result',weather:'weather'}[ep];
+  if(m)return d[m]||[];if(ep=='position')return[];
+  if(ep=='car_data'||ep=='location'){const dn=g(/driver_number=(\d+)/),a=Date.parse(g(/date>=([^&]+)/)+'Z'),b=Date.parse(g(/date<=([^&]+)/)+'Z'),t=d.tele?.[dn];if(!t)return[];
+    const car=ep=='car_data';return(car?t.car:t.loc).filter(r=>r[0]>=a&&r[0]<=b).map(r=>car?{date:new Date(r[0]).toISOString(),speed:r[1],throttle:r[2],brake:r[3],n_gear:r[4]}:{date:new Date(r[0]).toISOString(),x:r[1],y:r[2]})}
+  return null}
 async function get(p,keep){
   if(cache[p])return cache[p];
+  const LD=await local(p);if(LD)return cache[p]=LD;
   try{const c=localStorage.getItem('f1:'+p);if(c)return cache[p]=JSON.parse(c)}catch(e){}
   for(let i=0;i<8;i++){
     const now=Date.now();while(REQ.length&&now-REQ[0]>60000)REQ.shift();
     let w=Math.max(0,380-(now-last));if(REQ.length>=27)w=Math.max(w,60000-(now-REQ[0])+300);
     if(w>2000)status('Limite richieste OpenF1 (30 al minuto): attendo '+Math.ceil(w/1000)+' s…');
     await sleep(w);last=Date.now();REQ.push(last);
-    let r;try{r=await fetch(API+p)}catch(e){await sleep(1500);continue}
+    let r;try{r=await fetch(API+p)}catch(e){status('OpenF1 bloccato dal browser (CORS): usa i dati salvati con GitHub Actions, vedi README.');await sleep(1500);continue}
     if(r.ok){const j=await r.json(),a=Array.isArray(j)?j:[];cache[p]=a;
       if(keep&&a.length){try{localStorage.setItem('f1:'+p,JSON.stringify(a))}catch(e){Object.keys(localStorage).filter(k=>k.startsWith('f1:')).forEach(k=>localStorage.removeItem(k))}}
       return a}
     if(r.status==404)return cache[p]=[];
     status('OpenF1 risponde '+r.status+', riprovo…');await sleep(r.status==429?20000:1500*(i+1));
   }
-  throw new Error('OpenF1 non risponde. Riprova tra un minuto.');
+  throw new Error('Dati non disponibili: OpenF1 è bloccato dal browser (CORS) o ha un limite di richieste. Scarica i dati nel repository con GitHub Actions (vedi README).');
 }
 async function loadSess(s){
   const k=s.session_key;if(DB[k])return DB[k];
@@ -193,11 +205,11 @@ async function drawMet(){
 /* ---------- telemetria ---------- */
 async function tele(n){
   const a=X.L[n]||[],lp=+$('#lp').value;
-  const l=lp?a.find(l=>l.lap_number==lp):a.filter(l=>l.lap_duration&&l.date_start).sort((p,q)=>p.lap_duration-q.lap_duration)[0];
+  const l=lp?a.find(l=>l.lap_number==lp):a.filter(l=>l.lap_duration&&l.date_start&&!l.bad).sort((p,q)=>p.lap_duration-q.lap_duration)[0];
   if(!l||!l.date_start||!l.lap_duration)throw new Error('Giro non disponibile per '+nm(X,n));
   const t0=new Date(l.date_start),t1=new Date(+t0+l.lap_duration*1000),iso=d=>d.toISOString().slice(0,23);
   const d=await get(`car_data?driver_number=${n}&session_key=${X.s.session_key}&date>=${iso(t0)}&date<=${iso(t1)}`);
-  if(d.length<10)throw new Error('Telemetria non disponibile per '+nm(X,n));
+  if(d.length<10)throw new Error('Telemetria non disponibile per '+nm(X,n)+' (nel repository è salvato solo il giro migliore valido)');
   const lc=await get(`location?driver_number=${n}&session_key=${X.s.session_key}&date>=${iso(t0)}&date<=${iso(t1)}`),loc=lc.map(o=>({t:(new Date(o.date)-t0)/1000,x:o.x,y:o.y})).filter(o=>o.x||o.y);
   let dist=0,pt=null;const P=d.map(o=>{const t=(new Date(o.date)-t0)/1000;if(pt!=null)dist+=o.speed/3.6*(t-pt);pt=t;return{t,d:dist,...o}});
   return{n,lap:l.lap_number,dur:l.lap_duration,P,loc};
